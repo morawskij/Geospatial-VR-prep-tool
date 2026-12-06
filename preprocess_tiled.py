@@ -58,15 +58,6 @@ class georaster:
             self.extent.S = min(ys)
             self.extent.N = max(ys)
 
-    def horizontal_scale(self):
-        return self.extent.W - self.extent.E
-
-    def vertical_scale(self):
-        return self.extent.N - self.extent.S
-
-    def get_tiling_and_offset(self,reference_object):
-        return reference_object.horizontal_scale() / self.horizontal_scale(), reference_object.vertical_scale() / self.vertical_scale(),(self.extent.W-reference_object.extent.W)/reference_object.horizontal_scale(),(reference_object.extent.S-self.extent.S)/reference_object.vertical_scale()
-        
 class DEM (georaster):
     def __init__(self, file_path, export_folder):
         super().__init__(file_path)
@@ -120,10 +111,6 @@ class DEM (georaster):
                 "pyramid_levels": int(self.pyramid_levels),
                 "dem_resolution_x": float(abs(self.resX)),
                 "dem_resolution_y": float(abs(self.resY)),
-                "west": float(self.extent.W),
-                "east": float(self.extent.E),
-                "south": float(self.extent.S),
-                "north": float(self.extent.N)
             }
             
             with open(metadata_path, 'w') as f:
@@ -170,6 +157,10 @@ class Texture (georaster):
         self.number = number
         self.name = os.path.basename(file_path)
         self.reproject_extent(self.reference_dem.crs.ExportToWkt())
+        self.extent.W = max(self.extent.W,self.reference_dem.extent.W)
+        self.extent.E = min(self.extent.E,self.reference_dem.extent.E)
+        self.extent.S = max(self.extent.S,self.reference_dem.extent.S)
+        self.extent.N = min(self.extent.N,self.reference_dem.extent.N)
         if manual_nodata is not None:
             self.nodata_value = manual_nodata
         # Store nodata mask before conversion
@@ -204,10 +195,10 @@ class Texture (georaster):
         metadata = {
                 "name": self.name,
                 "pyramid_levels": int(self.pyramid_levels),
-                "west": float(self.extent.W),
-                "east": float(self.extent.E),
-                "south": float(self.extent.S),
-                "north": float(self.extent.N),
+                "west": float((self.extent.W-self.reference_dem.pyramid_extent.W)/(self.reference_dem.pyramid_extent.E-self.reference_dem.pyramid_extent.W)),
+                "east": float((self.extent.E-self.reference_dem.pyramid_extent.W)/(self.reference_dem.pyramid_extent.E-self.reference_dem.pyramid_extent.W)),
+                "south": float((self.extent.S-self.reference_dem.pyramid_extent.S)/(self.reference_dem.pyramid_extent.N-self.reference_dem.pyramid_extent.S)),
+                "north": float((self.extent.N-self.reference_dem.pyramid_extent.S)/(self.reference_dem.pyramid_extent.N-self.reference_dem.pyramid_extent.S)),
             }
             
         with open(metadata_path, 'w') as f:
@@ -299,6 +290,7 @@ class TextureFamily:
         self.reference_dem = reference_dem
         for i,texture_file in enumerate(texture_file_list):
             self.textures.append(Texture(texture_file, self.reference_dem, i,manual_nodata=manual_nodata[i]))
+        self.number_of_textures = i+1
         self.export_folder = export_folder
         self.scope_info = []
         for i in range(self.reference_dem.pyramid_levels):
@@ -336,6 +328,13 @@ class TextureFamily:
                     for j in range(2):
                         self.recursive_pyramid_generation(level=level+1,x=2*x+i,y=2*y+j,textures_to_be_treated=textures_to_be_treated.copy(),level_limiter=level_limiter)
 
+    def get_coverage_matrix(self):
+        matrix = []
+        for i in range(self.number_of_textures):
+            for j in range(self.number_of_textures):
+                matrix.append(self.textures[j].extent.W >= self.textures[i].extent.W and self.textures[j].extent.E <= self.textures[i].extent.E and self.textures[j].extent.S >= self.textures[i].extent.S and self.textures[j].extent.N <= self.textures[i].extent.N)
+        return matrix
+
     def export_metadata(self):
         flattened=[]
         for y in self.scope_info:
@@ -343,7 +342,7 @@ class TextureFamily:
                 flattened.append(x)
         metadata_path = f"{self.reference_dem.export_folder}/texture_family_metadata.json"
         with open(metadata_path, 'w') as f:
-            json.dump({"levelRanges": flattened}, f, indent=4)
+            json.dump({"levelRanges": flattened, "coverageMatrix": self.get_coverage_matrix()}, f, indent=4)
 
 def prepare_for_unity(data_folder="PeaceVallis",outputs_folder="/home/kuba/Unity/VR-GIS/VR-GIS/NewUnityProject/Projects/",texture_manual_nodata=None):
     level_limiter=None#10#8#
