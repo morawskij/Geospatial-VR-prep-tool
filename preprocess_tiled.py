@@ -23,7 +23,11 @@ class georaster:
         # Get NoData value from the raster band
         band = self.dataset.GetRasterBand(1)
         self.nodata_value = band.GetNoDataValue()
-        self.x, self.y = self.data.shape     
+        if len(self.data.shape)==2:
+            self.x, self.y = self.data.shape
+            self.bands = 1
+        else:
+            self.bands, self.x, self.y = self.data.shape     
         self.pyramid_levels = int(np.ceil(max(0,np.log2(max(self.x/256, self.y/256)))+1))
 
     def calculate_extent(self):
@@ -179,7 +183,7 @@ class Texture (georaster):
                 self.data = ((self.data - data_min) / (data_max - data_min) * 255).astype(np.uint8)
             else:
                 self.data = np.zeros_like(self.data, dtype=np.uint8)
-        elif len(self.data.shape) == 3:
+        else:
             data_uint8 = np.zeros_like(self.data, dtype=np.uint8)
             for i in range(self.data.shape[0]):
                 band = self.data[i]
@@ -195,6 +199,7 @@ class Texture (georaster):
         metadata = {
                 "name": self.name,
                 "pyramid_levels": int(self.pyramid_levels),
+                "bands": int(self.bands),
                 "west": float((self.extent.W-self.reference_dem.pyramid_extent.W)/(self.reference_dem.pyramid_extent.E-self.reference_dem.pyramid_extent.W)),
                 "east": float((self.extent.E-self.reference_dem.pyramid_extent.W)/(self.reference_dem.pyramid_extent.E-self.reference_dem.pyramid_extent.W)),
                 "south": float((self.extent.S-self.reference_dem.pyramid_extent.S)/(self.reference_dem.pyramid_extent.N-self.reference_dem.pyramid_extent.S)),
@@ -216,68 +221,76 @@ class Texture (georaster):
             nodata_value: Value to use for areas outside texture extent
         """
         if crop_extent.check_overlap(self.extent):
-            intersect = crop_extent.get_overlap(self.extent)
-            
-            # Initialize output with RGBA (4 channels)
-            output_data = np.zeros((window_size[1], window_size[0], 4), dtype=np.uint8)
+            for i in range(int(np.ceil(self.bands/3))):
+                intersect = crop_extent.get_overlap(self.extent)
+                
+                # Initialize output with RGBA (4 channels)
+                output_data = np.zeros((window_size[1], window_size[0], 4), dtype=np.uint8)
 
-            # Convert geographic coordinates to pixel coordinates
-            px_W = int((intersect.W - self.extent.W) / self.resX)
-            px_E = int((intersect.E - self.extent.W) / self.resX)
-            px_S = int((self.extent.N - intersect.S) / self.resY)
-            px_N = int((self.extent.N - intersect.N) / self.resY)
-            
-            # Clamp to valid pixel range
-            px_W = max(0, min(px_W, self.dataset.RasterXSize))
-            px_E = max(0, min(px_E, self.dataset.RasterXSize))
-            px_S = max(0, min(px_S, self.dataset.RasterYSize))
-            px_N = max(0, min(px_N, self.dataset.RasterYSize))
-            
-            # Extract the intersecting region
-            if len(self.data.shape) == 2:
-                cropped_data = self.data[px_N:px_S, px_W:px_E]
-                cropped_mask = self.nodata_mask[px_N:px_S, px_W:px_E]
-            else:
-                cropped_data = self.data[:, px_N:px_S, px_W:px_E]
-                cropped_mask = self.nodata_mask[px_N:px_S, px_W:px_E]
-            
-            # Calculate where this intersection should be placed in the output window
-            crop_width = crop_extent.E - crop_extent.W
-            crop_height = crop_extent.N - crop_extent.S
-            
-            # Calculate proportional position in output window
-            out_px_W = int(((intersect.W - crop_extent.W) / crop_width) * window_size[0])
-            out_px_E = int(((intersect.E - crop_extent.W) / crop_width) * window_size[0])
-            out_px_S = int(((crop_extent.N - intersect.N) / crop_height) * window_size[1])
-            out_px_N = int(((crop_extent.N - intersect.S) / crop_height) * window_size[1])
-
-            # Resample cropped data to fit the output region
-            if cropped_data.size > 0:
+                # Convert geographic coordinates to pixel coordinates
+                px_W = int((intersect.W - self.extent.W) / self.resX)
+                px_E = int((intersect.E - self.extent.W) / self.resX)
+                px_S = int((self.extent.N - intersect.S) / self.resY)
+                px_N = int((self.extent.N - intersect.N) / self.resY)
+                
+                # Clamp to valid pixel range
+                px_W = max(0, min(px_W, self.dataset.RasterXSize))
+                px_E = max(0, min(px_E, self.dataset.RasterXSize))
+                px_S = max(0, min(px_S, self.dataset.RasterYSize))
+                px_N = max(0, min(px_N, self.dataset.RasterYSize))
+                
+                # Extract the intersecting region
                 if len(self.data.shape) == 2:
-                    target_shape = (out_px_N - out_px_S, out_px_E - out_px_W)
-                    zoom_factors = (target_shape[0] / cropped_data.shape[0], target_shape[1] / cropped_data.shape[1])
-                    resampled = zoom(cropped_data.astype(np.float32), zoom_factors, order=1, mode='constant', cval=nodata_value).astype(np.uint8)
-                    resampled_mask = zoom(cropped_mask.astype(np.float32), zoom_factors, order=0, mode='nearest') > 0.5
-                    # Place in RGB channels (grayscale to RGB)
-                    output_data[out_px_S:out_px_N, out_px_W:out_px_E, 0] = resampled
-                    output_data[out_px_S:out_px_N, out_px_W:out_px_E, 1] = resampled
-                    output_data[out_px_S:out_px_N, out_px_W:out_px_E, 2] = resampled
-                    # Set alpha to 255 for valid data, 0 for nodata
-                    output_data[out_px_S:out_px_N, out_px_W:out_px_E, 3] = np.where(resampled_mask, 0, 255).astype(np.uint8)
+                    cropped_data = self.data[px_N:px_S, px_W:px_E]
+                    cropped_mask = self.nodata_mask[px_N:px_S, px_W:px_E]
                 else:
-                    target_shape = (self.data.shape[0], out_px_N - out_px_S, out_px_E - out_px_W)
-                    zoom_factors = (1, target_shape[1] / cropped_data.shape[1], target_shape[2] / cropped_data.shape[2])
-                    resampled = zoom(cropped_data.astype(np.float32), zoom_factors, order=1, mode='constant', cval=nodata_value).astype(np.uint8)
-                    resampled_mask = zoom(cropped_mask.astype(np.float32), zoom_factors, order=0, mode='nearest') > 0.5
-                    # Place in RGB channels
-                    resampled_rgb = np.moveaxis(resampled, 0, -1)
-                    output_data[out_px_S:out_px_N, out_px_W:out_px_E, :3] = resampled_rgb
-                    # Set alpha to 255 for valid data, 0 for nodata
-                    output_data[out_px_S:out_px_N, out_px_W:out_px_E, 3] = np.where(resampled_mask, 0, 255).astype(np.uint8)
-        
-            # Save as RGBA image
-            img = Image.fromarray(output_data, mode='RGBA')
-            img.save(output_path)
+                    cropped_data = self.data[3*i:min(self.bands,3*(i+1)), px_N:px_S, px_W:px_E]
+                    cropped_mask = self.nodata_mask[px_N:px_S, px_W:px_E]
+                
+                # Calculate where this intersection should be placed in the output window
+                crop_width = crop_extent.E - crop_extent.W
+                crop_height = crop_extent.N - crop_extent.S
+                
+                # Calculate proportional position in output window
+                out_px_W = int(((intersect.W - crop_extent.W) / crop_width) * window_size[0])
+                out_px_E = int(((intersect.E - crop_extent.W) / crop_width) * window_size[0])
+                out_px_S = int(((crop_extent.N - intersect.N) / crop_height) * window_size[1])
+                out_px_N = int(((crop_extent.N - intersect.S) / crop_height) * window_size[1])
+
+                # Resample cropped data to fit the output region
+                if cropped_data.size > 0:
+                    if len(self.data.shape) == 2:
+                        target_shape = (out_px_N - out_px_S, out_px_E - out_px_W)
+                        zoom_factors = (target_shape[0] / cropped_data.shape[0], target_shape[1] / cropped_data.shape[1])
+                        resampled = zoom(cropped_data.astype(np.float32), zoom_factors, order=1, mode='constant', cval=nodata_value).astype(np.uint8)
+                        resampled_mask = zoom(cropped_mask.astype(np.float32), zoom_factors, order=0, mode='nearest') > 0.5
+                        # Place in RGB channels (grayscale to RGB)
+                        output_data[out_px_S:out_px_N, out_px_W:out_px_E, 0] = resampled
+                        output_data[out_px_S:out_px_N, out_px_W:out_px_E, 1] = resampled
+                        output_data[out_px_S:out_px_N, out_px_W:out_px_E, 2] = resampled
+                        # Set alpha to 255 for valid data, 0 for nodata
+                        output_data[out_px_S:out_px_N, out_px_W:out_px_E, 3] = np.where(resampled_mask, 0, 255).astype(np.uint8)
+                    else:
+                        target_shape = (self.data.shape[0], out_px_N - out_px_S, out_px_E - out_px_W)
+                        zoom_factors = (1, target_shape[1] / cropped_data.shape[1], target_shape[2] / cropped_data.shape[2])
+                        resampled = zoom(cropped_data.astype(np.float32), zoom_factors, order=1, mode='constant', cval=nodata_value).astype(np.uint8)
+                        resampled_mask = zoom(cropped_mask.astype(np.float32), zoom_factors[1:], order=0, mode='nearest') > 0.5
+
+                        # Place in RGB channels
+                        delimiter = min(self.bands,3*(i+1))-3*i
+                        for j in range(delimiter):
+                            output_data[out_px_S:out_px_N, out_px_W:out_px_E, j] = resampled[j]
+                        for j in range(delimiter,3):
+                            output_data[out_px_S:out_px_N, out_px_W:out_px_E, j] = resampled[delimiter-1]
+                        # Set alpha to 255 for valid data, 0 for nodata
+                        output_data[out_px_S:out_px_N, out_px_W:out_px_E, 3] = np.where(resampled_mask, 0, 255).astype(np.uint8)
+            
+                # Save as RGBA image
+                img = Image.fromarray(output_data, mode='RGBA')
+                if i==0:
+                    img.save(output_path)
+                else:
+                    img.save(output_path[:-4]+"_{}.png".format(i))
             return True
         else:
             return False
@@ -360,5 +373,6 @@ def prepare_for_unity(data_folder="PeaceVallis",outputs_folder="/home/kuba/Unity
     textures.export_metadata()
 
 if __name__ == "__main__":
+    prepare_for_unity(data_folder="Chuntiva")
     prepare_for_unity(texture_manual_nodata=[None,0,None,None])
     prepare_for_unity(data_folder="Antarctica")
